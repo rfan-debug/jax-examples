@@ -3,24 +3,23 @@
 FP classification:
 
 * ``scf_step_rhf`` — pure State transition ``SCFState -> SCFState``.
-  Each call rebuilds the Fock matrix, applies optional damping and
-  DIIS extrapolation, diagonalizes, and returns the new density /
-  coefficients / energy. This is a single step of the State Monad.
+  Evaluates the exact Fock matrix ``F(D_k)`` and exact variational electronic
+  energy ``E(D_k)``, applies DIIS extrapolation (and optional damping), and
+  diagonalizes to obtain ``D_{k+1}``.
 
-* ``run_rhf`` — the Monadic outer loop. It threads the SCFState through
-  ``scf_step_rhf`` until the energy change and DIIS error fall below
-  tolerance or ``max_iter`` is reached.
-
-Sub-computations (``build_fock_rhf``, ``density_rhf``,
-``electronic_energy_rhf``) stay Applicative and live in their own modules.
+* ``run_rhf`` — the Monadic outer loop threading ``SCFState`` through
+  ``scf_step_rhf`` until both ``|dE|`` and the Pulay commutator residual
+  satisfy ``config.scf_conv``. On convergence, performs a final diagonalization
+  of the exact converged ``F(D)`` so ``(D, F, C, orbital_energies, E)`` are
+  mutually self-consistent to machine precision.
 """
 
 from __future__ import annotations
 
 from typing import Optional, Tuple
 
+import jax
 import jax.numpy as jnp
-import numpy as np
 
 from jax_qc.core.types import (
     CalcConfig,
@@ -32,13 +31,14 @@ from jax_qc.core.types import (
 from jax_qc.profiling.timer import StageTimer, optional_stage
 from jax_qc.scf.damping import damp
 from jax_qc.scf.density import density_rhf
-from jax_qc.scf.diis import DIISHistory, diis_extrapolate, diis_history_init
+from jax_qc.scf.diis import DIISHistory, diis_error, diis_extrapolate, diis_history_init
 from jax_qc.scf.energy import electronic_energy_rhf
 from jax_qc.scf.fock import build_fock_rhf
 from jax_qc.scf.guess import core_guess
 from jax_qc.scf.orthogonalize import symmetric_orthogonalization
 
 
+@jax.jit
 def _diagonalize_fock(
     F: jnp.ndarray, X: jnp.ndarray
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
@@ -63,27 +63,32 @@ def scf_step_rhf(
     """One RHF SCF iteration. Pure State -> State (ignoring the timer).
 
     Returns:
-        new_state:    SCFState after this iteration.
+        new_state:    SCFState with updated density, exact variational energy
+                      of ``state.density`` (before update), and extrapolated
+                      Fock used for diagonalization.
         diis_history: updated DIIS ring buffer.
-        error:        DIIS error matrix (for convergence diagnostics).
+        error:        exact Pulay commutator error ``X^T (F D S - S D F) X``.
     """
     with optional_stage(timer, "fock_build", "applicative"):
-        F_new = build_fock_rhf(H_core, state.density, ERI)
-    with optional_stage(timer, "damp", "applicative"):
-        F_damped = damp(F_new, state.fock, damping) if damping > 0.0 else F_new
+        F_exact = build_fock_rhf(H_core, state.density, ERI)
+    with optional_stage(timer, "energy", "foldable"):
+        E_elec = electronic_energy_rhf(state.density, H_core, F_exact)
     with optional_stage(timer, "diis", "applicative"):
         F_ext, diis_history, error = diis_extrapolate(
-            diis_history, F_damped, state.density, S, X
+            diis_history, F_exact, state.density, S, X
         )
+    with optional_stage(timer, "damp", "applicative"):
+        if damping > 0.0 and state.iteration > 0:
+            F_diag = damp(F_ext, state.fock, damping)
+        else:
+            F_diag = F_ext
     with optional_stage(timer, "diag", "applicative"):
-        orb_e, C = _diagonalize_fock(F_ext, X)
+        orb_e, C = _diagonalize_fock(F_diag, X)
     with optional_stage(timer, "density", "applicative"):
         D_new = density_rhf(C, n_occ)
-    with optional_stage(timer, "energy", "foldable"):
-        E_elec = electronic_energy_rhf(D_new, H_core, F_ext)
     new_state = SCFState(
         density=D_new,
-        fock=F_ext,
+        fock=F_exact,
         coefficients=C,
         orbital_energies=orb_e,
         energy=float(E_elec),
@@ -100,10 +105,9 @@ def run_rhf(
 ) -> SCFResult:
     """Run RHF to self-consistency.
 
-    FP: Monadic loop over ``scf_step_rhf``. The loop is written in Python
-    rather than ``lax.while_loop`` so it can hold the mutable timer and
-    the NumPy DIIS solve. Inside each step, every sub-computation is
-    Applicative and fully jit-able.
+    Guarantees that the returned ``SCFResult`` has mutually consistent
+    ``(density, fock, coefficients, orbital_energies, E_elec)`` evaluated from
+    the true Fock operator ``F(D)`` (never an extrapolated DIIS combination).
     """
     if mol.spin != 0:
         raise ValueError(
@@ -115,6 +119,7 @@ def run_rhf(
             f"{mol.n_electrons}."
         )
     n_occ = mol.n_electrons // 2
+    err_tol = max(config.scf_conv * 10.0, 1e-11)
 
     with optional_stage(timer, "scf", "monad"):
         with optional_stage(timer, "orthogonalize", "applicative"):
@@ -135,8 +140,13 @@ def run_rhf(
         diis_history = diis_history_init(ints.S.shape[0], config.diis_space)
 
         converged = False
-        last_energy = state.energy
+        last_energy = float("inf")
+        final_density = D0
+        final_fock = F0
+        final_energy = E0
+
         for _ in range(config.max_scf_iter):
+            prev_density = state.density
             state, diis_history, error = scf_step_rhf(
                 state,
                 ints.H_core,
@@ -148,22 +158,56 @@ def run_rhf(
                 damping=config.damping,
                 timer=timer,
             )
+            # state.energy and state.fock are the exact variational energy and
+            # exact Fock matrix for prev_density; error is its commutator norm.
             dE = abs(state.energy - last_energy)
             err_max = float(jnp.max(jnp.abs(error)))
             last_energy = state.energy
-            if dE < config.scf_conv and err_max < max(config.scf_conv, 1e-6):
+            final_density = prev_density
+            final_fock = state.fock
+            final_energy = state.energy
+
+            if (dE < config.scf_conv and err_max < err_tol) or (
+                err_max < min(err_tol, 1e-12)
+            ):
                 converged = True
                 break
 
-    total = state.energy + float(ints.E_nuc)
+        # Finalize: if loop ended without triggering break (or to ensure
+        # C / orbital_energies are exact eigenpairs of final_fock), evaluate
+        # consistent final quantities from the latest density.
+        if not converged:
+            final_density = state.density
+            final_fock = build_fock_rhf(ints.H_core, final_density, ints.ERI)
+            final_energy = float(
+                electronic_energy_rhf(final_density, ints.H_core, final_fock)
+            )
+            final_err = float(
+                jnp.max(jnp.abs(diis_error(final_fock, final_density, ints.S, X)))
+            )
+            if abs(final_energy - last_energy) < config.scf_conv and final_err < err_tol:
+                converged = True
+
+        final_orb_e, final_C = _diagonalize_fock(final_fock, X)
+        final_state = SCFState(
+            density=final_density,
+            fock=final_fock,
+            coefficients=final_C,
+            orbital_energies=final_orb_e,
+            energy=final_energy,
+            iteration=state.iteration,
+        )
+
+    total = final_energy + float(ints.E_nuc)
     return SCFResult(
         converged=converged,
-        state=state,
+        state=final_state,
         energy=total,
-        E_elec=state.energy,
+        E_elec=final_energy,
         E_nuc=float(ints.E_nuc),
-        n_iterations=state.iteration,
+        n_iterations=final_state.iteration,
         S=ints.S,
         H_core=ints.H_core,
         ERI=ints.ERI,
+        method="rhf",
     )

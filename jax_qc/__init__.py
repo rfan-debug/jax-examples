@@ -25,7 +25,7 @@ from jax_qc.core.types import (
 
 # --- Low-level pipeline ---
 from jax_qc.basis.build import build_basis_set
-from jax_qc.integrals.interface import compute_integrals
+from jax_qc.integrals.interface import compute_integrals, compute_integrals_from_coords
 from jax_qc.io.xyz import read_xyz, write_xyz
 from jax_qc.profiling.timer import StageTimer
 from jax_qc.profiling.report import format_report
@@ -34,8 +34,16 @@ from jax_qc.scf.rhf import run_rhf
 from jax_qc.scf.uhf import run_uhf
 
 # --- Properties ---
-from jax_qc.properties.mulliken import mulliken_charges, mulliken_analysis
-from jax_qc.properties.dipole import dipole_moment, dipole_moment_debye
+from jax_qc.properties.mulliken import (
+    mulliken_charges,
+    mulliken_analysis,
+    mulliken_spin_populations,
+)
+from jax_qc.properties.dipole import (
+    compute_dipole_integrals,
+    dipole_moment,
+    dipole_moment_debye,
+)
 from jax_qc.properties.orbital_analysis import orbital_analysis, OrbitalInfo
 
 # --- High-level convenience API ---
@@ -44,7 +52,7 @@ from jax_qc.io.input_parser import build_molecule, energy, run, run_xyz
 # --- Gradients ---
 from jax_qc.grad.interface import compute_gradient
 from jax_qc.grad.numerical_grad import numerical_gradient
-from jax_qc.grad.rhf_grad import rhf_gradient
+from jax_qc.grad.rhf_grad import rhf_gradient, uhf_gradient
 
 # --- Geometry optimization ---
 from jax_qc.geomopt.interface import optimize_geometry
@@ -65,6 +73,7 @@ __all__ = [
     # Low-level pipeline
     "build_basis_set",
     "compute_integrals",
+    "compute_integrals_from_coords",
     "read_xyz",
     "write_xyz",
     "StageTimer",
@@ -75,6 +84,8 @@ __all__ = [
     # Properties
     "mulliken_charges",
     "mulliken_analysis",
+    "mulliken_spin_populations",
+    "compute_dipole_integrals",
     "dipole_moment",
     "dipole_moment_debye",
     "orbital_analysis",
@@ -87,6 +98,7 @@ __all__ = [
     "compute_gradient",
     "numerical_gradient",
     "rhf_gradient",
+    "uhf_gradient",
     # Geometry optimization
     "optimize_geometry",
     "OptResult",

@@ -1,11 +1,11 @@
 """Molecular integrals (Applicative).
 
-Step 2 implements s-type (angular momentum l=0) analytical integrals:
-overlap, kinetic, nuclear attraction, and two-electron repulsion.
-Higher angular momentum arrives in Step 4 via Obara-Saika recurrence.
+Pure-JAX batched McMurchie-Davidson integral engine for arbitrary angular
+momentum: overlap (S), kinetic (T), nuclear attraction (V), dipole (M),
+two-electron repulsion (ERI), and nuclear repulsion (E_nuc).
 """
 
-from jax_qc.integrals.boys import boys_f0, boys_fn
+from jax_qc.integrals.boys import boys_f0, boys_fn, boys_fn_all
 from jax_qc.integrals.gaussian_product import (
     distance_squared,
     gaussian_product_center,
@@ -19,11 +19,15 @@ from jax_qc.integrals.nuclear import (
     nuclear_repulsion_energy,
 )
 from jax_qc.integrals.eri import compute_eri_tensor, eri_primitive_ssss
-from jax_qc.integrals.interface import compute_integrals
+from jax_qc.integrals.interface import (
+    compute_integrals,
+    compute_integrals_from_coords,
+)
 
 __all__ = [
     "boys_f0",
     "boys_fn",
+    "boys_fn_all",
     "distance_squared",
     "gaussian_product_center",
     "gaussian_product_exponent",
@@ -37,4 +41,5 @@ __all__ = [
     "compute_eri_tensor",
     "eri_primitive_ssss",
     "compute_integrals",
+    "compute_integrals_from_coords",
 ]

@@ -137,7 +137,14 @@ class SCFState:
 
 @chex.dataclass(frozen=True)
 class SCFResult:
-    """Final result after SCF convergence."""
+    """Final result after SCF convergence.
+
+    For RHF, ``method == 'rhf'`` and the spin-specific optional fields remain
+    ``None``. For UHF, ``method == 'uhf'``, ``state`` carries the total density
+    and alpha orbitals for backward compatibility, and all per-spin fields
+    (``density_alpha/beta``, ``fock_alpha/beta``, ``coefficients_alpha/beta``,
+    ``orbital_energies_alpha/beta``) are populated.
+    """
 
     converged: bool
     state: SCFState
@@ -148,6 +155,15 @@ class SCFResult:
     S: jnp.ndarray
     H_core: jnp.ndarray
     ERI: Optional[jnp.ndarray] = None
+    method: str = "rhf"
+    density_alpha: Optional[jnp.ndarray] = None
+    density_beta: Optional[jnp.ndarray] = None
+    fock_alpha: Optional[jnp.ndarray] = None
+    fock_beta: Optional[jnp.ndarray] = None
+    coefficients_alpha: Optional[jnp.ndarray] = None
+    coefficients_beta: Optional[jnp.ndarray] = None
+    orbital_energies_alpha: Optional[jnp.ndarray] = None
+    orbital_energies_beta: Optional[jnp.ndarray] = None
 
 
 @chex.dataclass(frozen=True)

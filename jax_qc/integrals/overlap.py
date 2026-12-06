@@ -1,27 +1,28 @@
 """Overlap integrals S_{mu nu} = <chi_mu | chi_nu>.
 
-For arbitrary angular momentum we delegate the per-primitive Cartesian
-block to :mod:`jax_qc.integrals.obara_saika`. Each shell pair (a, b)
-yields a dense Cartesian block of shape ``(nc_a, nc_b)``; for a spherical
-basis we transform each shell dimension through ``cart_to_spherical(l)``
-to land on the ``(2 l + 1)`` real solid harmonics used by libcint / PySCF.
+Pure-JAX batched implementation backed by :mod:`jax_qc.integrals.jax_engine`.
+Supports arbitrary angular momentum, spherical or Cartesian basis layouts,
+``jax.jit``, and ``jax.grad``.
 
 FP: Applicative — every (i, j) shell-pair block is independent.
 """
 
 from __future__ import annotations
 
-from typing import List, Sequence
+from typing import List, Optional, Sequence
 
 import jax.numpy as jnp
 import numpy as np
 
 from jax_qc.core.types import BasisSet, Shell
 from jax_qc.integrals.gaussian_product import distance_squared
-from jax_qc.integrals.obara_saika import (
-    contracted_overlap_block,
-    n_cartesian,
+from jax_qc.integrals.jax_engine import (
+    PairPlan,
+    build_pair_plan,
+    compute_overlap_from_centers,
 )
+from jax_qc.integrals.mcmurchie_davidson import n_cartesian
+from jax_qc.integrals.obara_saika import contracted_overlap_block
 from jax_qc.integrals.spherical import cart_to_spherical
 
 
@@ -64,22 +65,12 @@ def shell_offsets(shells: Sequence[Shell], spherical: bool) -> List[int]:
     return offsets
 
 
-def compute_overlap_matrix(basis: BasisSet) -> jnp.ndarray:
-    """Build the overlap matrix S (n_basis, n_basis) for a general basis."""
-    spherical = bool(basis.spherical)
-    shells = basis.shells
-    n = basis.n_basis
-    S = np.zeros((n, n), dtype=np.float64)
-    offsets = shell_offsets(shells, spherical)
-    for i, sa in enumerate(shells):
-        ia0, ia1 = offsets[i], offsets[i + 1]
-        for j, sb in enumerate(shells):
-            jb0, jb1 = offsets[j], offsets[j + 1]
-            if j < i:
-                S[ia0:ia1, jb0:jb1] = S[jb0:jb1, ia0:ia1].T
-                continue
-            block = contracted_overlap_block(sa, sb)
-            if spherical:
-                block = _shell_block_spherical(block, sa, sb)
-            S[ia0:ia1, jb0:jb1] = block
-    return jnp.asarray(S)
+def compute_overlap_matrix(
+    basis: BasisSet,
+    plan: Optional[PairPlan] = None,
+) -> jnp.ndarray:
+    """Build the overlap matrix S (n_basis, n_basis) in batched JAX."""
+    if plan is None:
+        plan = build_pair_plan(basis)
+    shell_centers = jnp.stack([sh.center for sh in basis.shells], axis=0)
+    return compute_overlap_from_centers(shell_centers, plan)

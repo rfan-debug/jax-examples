@@ -10,9 +10,11 @@ alpha in [0, 1); alpha = 0 disables damping.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 
+@jax.jit
 def damp(
     F_new: jnp.ndarray, F_old: jnp.ndarray, alpha: float
 ) -> jnp.ndarray:

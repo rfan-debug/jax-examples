@@ -16,14 +16,16 @@ FP: Applicative — both are pure functions of S.
 
 from __future__ import annotations
 
+import jax
 import jax.numpy as jnp
 
 
+@jax.jit
 def symmetric_orthogonalization(S: jnp.ndarray) -> jnp.ndarray:
     """Return X = S^{-1/2} (Lowdin)."""
     evals, evecs = jnp.linalg.eigh(S)
-    inv_sqrt = jnp.diag(1.0 / jnp.sqrt(evals))
-    return evecs @ inv_sqrt @ evecs.T
+    inv_sqrt = 1.0 / jnp.sqrt(evals)
+    return (evecs * inv_sqrt[None, :]) @ evecs.T
 
 
 def canonical_orthogonalization(

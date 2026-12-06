@@ -1,4 +1,4 @@
-"""Density matrices for RHF and UHF.
+"""Density matrices for RHF and UHF (JIT-compiled Applicative kernels).
 
 **RHF**: For a closed-shell system with ``n_occ`` doubly-occupied orbitals:
 
@@ -15,42 +15,25 @@ FP: Applicative — pure functions of MO coefficients.
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Tuple
 
+import jax
 import jax.numpy as jnp
 
 
+@partial(jax.jit, static_argnums=(1,))
 def density_rhf(C: jnp.ndarray, n_occ: int) -> jnp.ndarray:
-    """Build the RHF density matrix from MO coefficients.
-
-    Args:
-        C:     (n_basis, n_mo) MO coefficient matrix.
-        n_occ: number of doubly-occupied orbitals (= n_electrons // 2).
-
-    Returns:
-        (n_basis, n_basis) density matrix with trace = n_electrons.
-    """
+    """Build the RHF density matrix from MO coefficients."""
     C_occ = C[:, :n_occ]
-    return 2.0 * C_occ @ C_occ.T
+    return 2.0 * (C_occ @ C_occ.T)
 
 
+@partial(jax.jit, static_argnums=(2, 3))
 def density_uhf(
     C_alpha: jnp.ndarray, C_beta: jnp.ndarray, n_alpha: int, n_beta: int
 ) -> Tuple[jnp.ndarray, jnp.ndarray]:
-    """Build UHF per-spin density matrices.
-
-    FP: Applicative — pure function of C_alpha, C_beta.
-
-    Args:
-        C_alpha: (n_basis, n_mo) alpha MO coefficient matrix.
-        C_beta:  (n_basis, n_mo) beta MO coefficient matrix.
-        n_alpha: number of alpha electrons.
-        n_beta:  number of beta electrons.
-
-    Returns:
-        (D_alpha, D_beta): per-spin density matrices.
-        Tr(D_alpha @ S) = n_alpha, Tr(D_beta @ S) = n_beta.
-    """
+    """Build UHF per-spin density matrices."""
     C_occ_a = C_alpha[:, :n_alpha]
     C_occ_b = C_beta[:, :n_beta]
     D_alpha = C_occ_a @ C_occ_a.T

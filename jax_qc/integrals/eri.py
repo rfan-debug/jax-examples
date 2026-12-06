@@ -1,30 +1,28 @@
 """Two-electron repulsion integrals (mu nu | lambda sigma).
 
-For arbitrary angular momentum we evaluate the primitive Cartesian
-(ab|cd) block via :mod:`jax_qc.integrals.obara_saika` (McMurchie-Davidson
-expansion in Hermite Gaussians plus the auxiliary R_{tuv}^n recurrence).
-We exploit 8-fold permutational symmetry on the *shell* level: only
-canonical quartets (i<=j, k<=l, compound(i,j) >= compound(k,l)) are
-computed and the resulting block is scattered to all 8 symmetric
-positions in the final tensor.
+Pure-JAX batched implementation backed by :mod:`jax_qc.integrals.jax_engine`.
+Exploits 8-fold shell symmetry, optional Schwarz screening, precomputed
+O(N_prim^2) Hermite pair tables, and chunked ``lax.scan`` contractions.
 """
 
 from __future__ import annotations
 
-from typing import List
+from typing import Optional
 
 import jax.numpy as jnp
-import numpy as np
 
 from jax_qc.core.types import BasisSet, Shell
 from jax_qc.integrals.boys import boys_f0
 from jax_qc.integrals.gaussian_product import distance_squared
-from jax_qc.integrals.obara_saika import (
-    contracted_eri_block,
-    n_cartesian,
+from jax_qc.integrals.jax_engine import (
+    PairPlan,
+    QuartetPlan,
+    build_pair_plan,
+    build_quartet_plan,
+    compute_eri_from_centers,
+    compute_shell_pair_bounds_jax,
 )
-from jax_qc.integrals.overlap import _assert_all_s, shell_offsets
-from jax_qc.integrals.spherical import cart_to_spherical
+from jax_qc.integrals.obara_saika import contracted_eri_block
 
 
 _PREFACTOR = 2.0 * jnp.pi ** 2.5  # 2 pi^(5/2)
@@ -58,81 +56,30 @@ def eri_shell_quartet_ssss(
     return jnp.asarray(block[0, 0, 0, 0])
 
 
-def _spherical_eri_block(block, sa, sb, sc, sd):
-    Ca = cart_to_spherical(int(sa.angular_momentum))
-    Cb = cart_to_spherical(int(sb.angular_momentum))
-    Cc = cart_to_spherical(int(sc.angular_momentum))
-    Cd = cart_to_spherical(int(sd.angular_momentum))
-    return np.einsum("Ii,Jj,Kk,Ll,ijkl->IJKL", Ca, Cb, Cc, Cd, block)
+def compute_eri_tensor(
+    basis: BasisSet,
+    pair_plan: Optional[PairPlan] = None,
+    qplan: Optional[QuartetPlan] = None,
+    schwarz_threshold: float = 1e-14,
+) -> jnp.ndarray:
+    """Build the 4-index ERI tensor ``(n_basis, n_basis, n_basis, n_basis)`` in pure JAX.
 
-
-def compute_eri_tensor(basis: BasisSet) -> jnp.ndarray:
-    """Build the 4-index ERI tensor for a general basis.
-
-    Iterates over canonical shell quartets (8-fold redundancy removed),
-    computes one Cartesian block per canonical quartet, optionally
-    transforms to spherical, then scatters into all 8 permutations of
-    the final tensor.
+    Applies conservative Schwarz screening (default ``1e-14``) for molecules
+    with more than 4 shells to skip negligible shell quartets.
     """
-    spherical = bool(basis.spherical)
-    shells = basis.shells
-    n = basis.n_basis
-    eri = np.zeros((n, n, n, n), dtype=np.float64)
-    offsets = shell_offsets(shells, spherical)
-    n_shells = len(shells)
-
-    def _shell_pair_idx(i: int, j: int) -> int:
-        if i >= j:
-            return i * (i + 1) // 2 + j
-        return j * (j + 1) // 2 + i
-
-    for i in range(n_shells):
-        for j in range(i + 1):
-            ij = _shell_pair_idx(i, j)
-            for k in range(n_shells):
-                for l in range(k + 1):
-                    kl = _shell_pair_idx(k, l)
-                    if ij < kl:
-                        continue
-                    block = contracted_eri_block(
-                        shells[i], shells[j], shells[k], shells[l]
-                    )
-                    if spherical:
-                        block = _spherical_eri_block(
-                            block, shells[i], shells[j], shells[k], shells[l]
-                        )
-                    _scatter_8fold(eri, block, offsets, i, j, k, l)
-    return jnp.asarray(eri)
-
-
-def _scatter_8fold(
-    eri: np.ndarray,
-    block: np.ndarray,
-    offsets: List[int],
-    i: int,
-    j: int,
-    k: int,
-    l: int,
-) -> None:
-    """Place ``block`` at all 8 permutations of (i, j, k, l) in ``eri``."""
-    si = slice(offsets[i], offsets[i + 1])
-    sj = slice(offsets[j], offsets[j + 1])
-    sk = slice(offsets[k], offsets[k + 1])
-    sl = slice(offsets[l], offsets[l + 1])
-
-    eri[si, sj, sk, sl] = block
-    if i != j:
-        eri[sj, si, sk, sl] = block.transpose(1, 0, 2, 3)
-    if k != l:
-        eri[si, sj, sl, sk] = block.transpose(0, 1, 3, 2)
-    if i != j and k != l:
-        eri[sj, si, sl, sk] = block.transpose(1, 0, 3, 2)
-
-    if (i, j) != (k, l):
-        eri[sk, sl, si, sj] = block.transpose(2, 3, 0, 1)
-        if i != j:
-            eri[sk, sl, sj, si] = block.transpose(2, 3, 1, 0)
-        if k != l:
-            eri[sl, sk, si, sj] = block.transpose(3, 2, 0, 1)
-        if i != j and k != l:
-            eri[sl, sk, sj, si] = block.transpose(3, 2, 1, 0)
+    if qplan is None:
+        if pair_plan is None:
+            pair_plan = build_pair_plan(basis)
+        Q_bounds = None
+        if schwarz_threshold > 0.0 and len(basis.shells) > 12:
+            Q_bounds = compute_shell_pair_bounds_jax(
+                basis, spherical=bool(basis.spherical)
+            )
+        qplan = build_quartet_plan(
+            basis,
+            pair_plan=pair_plan,
+            Q_bounds=Q_bounds,
+            schwarz_threshold=schwarz_threshold,
+        )
+    shell_centers = jnp.stack([sh.center for sh in basis.shells], axis=0)
+    return compute_eri_from_centers(shell_centers, qplan)
