@@ -1,0 +1,4 @@
+2
+id=oh_radical name='Hydroxyl radical' charge=0 spin=1 source=curated_equilibrium
+O    0.0000000000  0.0000000000  0.0000000000
+H    0.0000000000  0.0000000000  0.9697000000

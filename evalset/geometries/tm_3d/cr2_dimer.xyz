@@ -1,0 +1,4 @@
+2
+id=cr2_dimer name='Chromium dimer Cr2 (1.68 A)' charge=0 spin=0 source=curated_equilibrium
+Cr   0.0000000000  0.0000000000  0.0000000000
+Cr   0.0000000000  0.0000000000  1.6790000000

@@ -1,0 +1,4 @@
+2
+id=zn2_dimer name='Zinc dimer Zn2 (vdW)' charge=0 spin=0 source=curated_equilibrium
+Zn   0.0000000000  0.0000000000  0.0000000000
+Zn   0.0000000000  0.0000000000  4.1900000000

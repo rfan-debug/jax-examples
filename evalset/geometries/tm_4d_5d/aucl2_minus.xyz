@@ -1,0 +1,5 @@
+3
+id=aucl2_minus name='Dichloroaurate(I) [AuCl2]-' charge=-1 spin=0 source=curated_equilibrium
+Au   0.0000000000  0.0000000000  0.0000000000
+Cl   0.0000000000  0.0000000000  2.2800000000
+Cl   0.0000000000  0.0000000000 -2.2800000000

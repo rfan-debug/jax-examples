@@ -1,0 +1,5 @@
+3
+id=cucl2_minus name='Dichlorocuprate(I) anion' charge=-1 spin=0 source=curated_equilibrium
+Cu   0.0000000000  0.0000000000  0.0000000000
+Cl   0.0000000000  0.0000000000  2.1300000000
+Cl   0.0000000000  0.0000000000 -2.1300000000
