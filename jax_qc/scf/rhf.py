@@ -62,10 +62,14 @@ def scf_step_rhf(
 ) -> Tuple[SCFState, DIISHistory, jnp.ndarray]:
     """One RHF SCF iteration. Pure State -> State (ignoring the timer).
 
+    Uses adaptive damping-before-DIIS: while the DIIS subspace is empty and
+    the Pulay commutator error is still large (``max |e| >= 0.1``, common
+    when starting 3d transition metals from a bare core Hamiltonian guess),
+    Fock damping stabilizes the orbital occupations before activating DIIS.
+
     Returns:
         new_state:    SCFState with updated density, exact variational energy
-                      of ``state.density`` (before update), and extrapolated
-                      Fock used for diagonalization.
+                      of ``state.density`` (before update), and Fock matrix.
         diis_history: updated DIIS ring buffer.
         error:        exact Pulay commutator error ``X^T (F D S - S D F) X``.
     """
@@ -74,12 +78,23 @@ def scf_step_rhf(
     with optional_stage(timer, "energy", "foldable"):
         E_elec = electronic_energy_rhf(state.density, H_core, F_exact)
     with optional_stage(timer, "diis", "applicative"):
-        F_ext, diis_history, error = diis_extrapolate(
-            diis_history, F_exact, state.density, S, X
+        error = diis_error(F_exact, state.density, S, X)
+        err_max = float(jnp.max(jnp.abs(error)))
+        use_pre_diis_damp = (
+            diis_history.size == 0
+            and err_max >= 0.1
+            and state.iteration < 15
         )
+        if use_pre_diis_damp:
+            F_ext = F_exact
+        else:
+            F_ext, diis_history, error = diis_extrapolate(
+                diis_history, F_exact, state.density, S, X
+            )
     with optional_stage(timer, "damp", "applicative"):
-        if damping > 0.0 and state.iteration > 0:
-            F_diag = damp(F_ext, state.fock, damping)
+        eff_damp = max(damping, 0.5) if use_pre_diis_damp else damping
+        if eff_damp > 0.0 and state.iteration > 0:
+            F_diag = damp(F_ext, state.fock, eff_damp)
         else:
             F_diag = F_ext
     with optional_stage(timer, "diag", "applicative"):
@@ -88,7 +103,7 @@ def scf_step_rhf(
         D_new = density_rhf(C, n_occ)
     new_state = SCFState(
         density=D_new,
-        fock=F_exact,
+        fock=F_diag if use_pre_diis_damp else F_exact,
         coefficients=C,
         orbital_energies=orb_e,
         energy=float(E_elec),
@@ -173,15 +188,16 @@ def run_rhf(
                 converged = True
                 break
 
-        # Finalize: if loop ended without triggering break (or to ensure
-        # C / orbital_energies are exact eigenpairs of final_fock), evaluate
-        # consistent final quantities from the latest density.
+        # Finalize: always compute the exact Fock matrix and eigenpairs for
+        # final_density so (D, F, C, orbital_energies, E_elec) are mutually
+        # consistent to machine precision.
         if not converged:
             final_density = state.density
-            final_fock = build_fock_rhf(ints.H_core, final_density, ints.ERI)
-            final_energy = float(
-                electronic_energy_rhf(final_density, ints.H_core, final_fock)
-            )
+        final_fock = build_fock_rhf(ints.H_core, final_density, ints.ERI)
+        final_energy = float(
+            electronic_energy_rhf(final_density, ints.H_core, final_fock)
+        )
+        if not converged:
             final_err = float(
                 jnp.max(jnp.abs(diis_error(final_fock, final_density, ints.S, X)))
             )

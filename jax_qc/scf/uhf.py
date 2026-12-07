@@ -94,20 +94,34 @@ def scf_step_uhf(
         )
 
     with optional_stage(timer, "diis", "applicative"):
-        F_a_ext, F_b_ext, diis_history, error_a, error_b = diis_extrapolate_uhf(
-            diis_history,
-            F_a_exact,
-            F_b_exact,
-            state.density_alpha,
-            state.density_beta,
-            S,
-            X,
+        error_a = diis_error(F_a_exact, state.density_alpha, S, X)
+        error_b = diis_error(F_b_exact, state.density_beta, S, X)
+        err_max = float(
+            jnp.maximum(jnp.max(jnp.abs(error_a)), jnp.max(jnp.abs(error_b)))
         )
+        use_pre_diis_damp = (
+            diis_history.size == 0
+            and err_max >= 0.1
+            and state.iteration < 15
+        )
+        if use_pre_diis_damp:
+            F_a_ext, F_b_ext = F_a_exact, F_b_exact
+        else:
+            F_a_ext, F_b_ext, diis_history, error_a, error_b = diis_extrapolate_uhf(
+                diis_history,
+                F_a_exact,
+                F_b_exact,
+                state.density_alpha,
+                state.density_beta,
+                S,
+                X,
+            )
 
     with optional_stage(timer, "damp", "applicative"):
-        if damping > 0.0 and state.iteration > 0:
-            F_a_diag = damp(F_a_ext, state.fock_alpha, damping)
-            F_b_diag = damp(F_b_ext, state.fock_beta, damping)
+        eff_damp = max(damping, 0.5) if use_pre_diis_damp else damping
+        if eff_damp > 0.0 and state.iteration > 0:
+            F_a_diag = damp(F_a_ext, state.fock_alpha, eff_damp)
+            F_b_diag = damp(F_b_ext, state.fock_beta, eff_damp)
         else:
             F_a_diag = F_a_ext
             F_b_diag = F_b_ext
@@ -125,8 +139,8 @@ def scf_step_uhf(
     new_state = UHFState(
         density_alpha=D_a,
         density_beta=D_b,
-        fock_alpha=F_a_exact,
-        fock_beta=F_b_exact,
+        fock_alpha=F_a_diag if use_pre_diis_damp else F_a_exact,
+        fock_beta=F_b_diag if use_pre_diis_damp else F_b_exact,
         coefficients_alpha=C_a,
         coefficients_beta=C_b,
         orbital_energies_alpha=orb_e_a,
@@ -212,10 +226,11 @@ def run_uhf(
 
         if not converged:
             final_Da, final_Db = state.density_alpha, state.density_beta
-            final_Fa, final_Fb = build_fock_uhf(ints.H_core, final_Da, final_Db, ints.ERI)
-            final_energy = float(
-                electronic_energy_uhf(final_Da, final_Db, ints.H_core, final_Fa, final_Fb)
-            )
+        final_Fa, final_Fb = build_fock_uhf(ints.H_core, final_Da, final_Db, ints.ERI)
+        final_energy = float(
+            electronic_energy_uhf(final_Da, final_Db, ints.H_core, final_Fa, final_Fb)
+        )
+        if not converged:
             err_a = jnp.max(jnp.abs(diis_error(final_Fa, final_Da, ints.S, X)))
             err_b = jnp.max(jnp.abs(diis_error(final_Fb, final_Db, ints.S, X)))
             final_err = float(jnp.maximum(err_a, err_b))
