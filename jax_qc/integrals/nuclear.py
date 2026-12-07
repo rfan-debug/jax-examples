@@ -1,19 +1,14 @@
-"""Nuclear attraction integrals.
+"""Nuclear attraction integrals and nuclear repulsion energy.
 
 V_{mu nu} = - sum_C Z_C * <chi_mu | 1 / |r - R_C| | chi_nu>
 
-For arbitrary angular momentum we use the McMurchie-Davidson primitive
-in :mod:`jax_qc.integrals.obara_saika`. The nuclear-attraction primitive
-already loops over nuclei internally and contracts with shell coefficients
-above; here we just tile the resulting Cartesian shell blocks into the
-matrix and apply the optional spherical projection.
-
+Pure-JAX batched implementation backed by :mod:`jax_qc.integrals.jax_engine`.
 Also provides ``nuclear_repulsion_energy`` (Foldable over atom pairs).
 """
 
 from __future__ import annotations
 
-from typing import List
+from typing import Optional
 
 import jax.numpy as jnp
 import numpy as np
@@ -24,14 +19,13 @@ from jax_qc.integrals.gaussian_product import (
     distance_squared,
     gaussian_product_center,
 )
-from jax_qc.integrals.obara_saika import (
-    contracted_nuclear_block,
-    n_cartesian,
+from jax_qc.integrals.jax_engine import (
+    PairPlan,
+    build_pair_plan,
+    compute_nuclear_from_centers,
+    compute_nuclear_repulsion_jax,
 )
-from jax_qc.integrals.overlap import (
-    _shell_block_spherical,
-    shell_offsets,
-)
+from jax_qc.integrals.obara_saika import contracted_nuclear_block
 
 
 def nuclear_primitive_ss(alpha, A, beta, B, C, Z):
@@ -50,49 +44,37 @@ def nuclear_shell_pair_ss(
     nuc_coords: jnp.ndarray,
     nuc_charges: jnp.ndarray,
 ) -> jnp.ndarray:
-    block = contracted_nuclear_block(
-        shell_a,
-        shell_b,
-        np.asarray(nuc_coords, dtype=np.float64),
-        np.asarray(nuc_charges, dtype=np.float64),
-    )
+    block = contracted_nuclear_block(shell_a, shell_b, nuc_coords, nuc_charges)
     return jnp.asarray(block[0, 0])
 
 
-def compute_nuclear_matrix(basis: BasisSet, mol: Molecule) -> jnp.ndarray:
-    spherical = bool(basis.spherical)
-    shells = basis.shells
-    n = basis.n_basis
-    V = np.zeros((n, n), dtype=np.float64)
-    offsets = shell_offsets(shells, spherical)
-    nuc_coords = np.asarray(mol.coords, dtype=np.float64)
-    nuc_charges = np.asarray(mol.atomic_numbers, dtype=np.float64)
-    for i, sa in enumerate(shells):
-        ia0, ia1 = offsets[i], offsets[i + 1]
-        for j, sb in enumerate(shells):
-            jb0, jb1 = offsets[j], offsets[j + 1]
-            if j < i:
-                V[ia0:ia1, jb0:jb1] = V[jb0:jb1, ia0:ia1].T
-                continue
-            block = contracted_nuclear_block(sa, sb, nuc_coords, nuc_charges)
-            if spherical:
-                block = _shell_block_spherical(block, sa, sb)
-            V[ia0:ia1, jb0:jb1] = block
-    return jnp.asarray(V)
+def compute_nuclear_matrix(
+    basis: BasisSet,
+    mol: Molecule,
+    plan: Optional[PairPlan] = None,
+) -> jnp.ndarray:
+    """Build the nuclear attraction matrix V (n_basis, n_basis) in batched JAX."""
+    if plan is None:
+        plan = build_pair_plan(basis)
+    shell_centers = jnp.stack([sh.center for sh in basis.shells], axis=0)
+    return compute_nuclear_from_centers(
+        shell_centers, mol.coords, mol.atomic_numbers, plan
+    )
 
 
 def nuclear_repulsion_energy(mol: Molecule) -> float:
     """E_nuc = sum_{A<B} Z_A Z_B / R_AB.  FP: Foldable."""
     coords = np.asarray(mol.coords, dtype=np.float64)
-    Z = np.asarray(mol.atomic_numbers, dtype=np.float64)
-    n = len(Z)
-    total = 0.0
-    for i in range(n):
-        for j in range(i + 1, n):
-            r = float(np.linalg.norm(coords[i] - coords[j]))
-            if r == 0.0:
-                raise ValueError(
-                    f"Atoms {i} and {j} are coincident; cannot compute E_nuc."
-                )
-            total += float(Z[i] * Z[j]) / r
-    return total
+    n = coords.shape[0]
+    if n < 2:
+        return 0.0
+    diff = coords[:, None, :] - coords[None, :, :]
+    dist2 = np.sum(diff * diff, axis=-1)
+    iu = np.triu_indices(n, k=1)
+    if np.any(dist2[iu] == 0.0):
+        idx = int(np.argmax(dist2[iu] == 0.0))
+        i, j = int(iu[0][idx]), int(iu[1][idx])
+        raise ValueError(
+            f"Atoms {i} and {j} are coincident; cannot compute E_nuc."
+        )
+    return float(compute_nuclear_repulsion_jax(mol.coords, mol.atomic_numbers))

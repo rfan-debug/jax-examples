@@ -1,20 +1,24 @@
 """Initial-guess density matrices for SCF.
 
-The core Hamiltonian guess diagonalizes X^T H_core X to get initial MOs
-and builds the density from the lowest occupied orbitals. Good enough
-for most molecules; for hard cases we will add SAD / minimal-basis
-projection in later steps.
+The core Hamiltonian guess diagonalizes ``X^T H_core X`` to get initial MOs
+and builds the density from the lowest occupied orbitals.
 
-For UHF the symmetry breaking strategy is a "one-step alpha repulsion"
-approach: the alpha density is built from the standard core Hamiltonian
-guess, then the beta MOs are computed from a Fock-like operator that
-includes the Coulomb repulsion from the alpha electrons. This naturally
-breaks all spatial degeneracies that would trap the UHF at the
-restricted solution.
+For UHF:
+* Open-shell systems (``n_alpha != n_beta``): build the alpha density from
+  ``H_core``, then build the beta effective operator using the Coulomb
+  repulsion from the alpha electrons (``H_core + J_alpha`` — note opposite
+  spins have no exchange interaction) plus a small deterministic symmetry-
+  breaking perturbation to break degenerate pi/p shells (e.g. O2, O atom).
+* Closed-shell systems (``n_alpha == n_beta``): apply a gentle HOMO-LUMO
+  orthogonal rotation (alpha ``+theta``, beta ``-theta``) so spin-unstable
+  geometries (e.g. stretched H2) can break symmetry into the lower UHF
+  solution, while spin-stable geometries (equilibrium H2) relax cleanly
+  back to the exact RHF minimum.
 """
 
 from __future__ import annotations
 
+import math
 from typing import Tuple
 
 import jax.numpy as jnp
@@ -23,16 +27,7 @@ from jax_qc.scf.density import density_rhf, density_uhf
 
 
 def core_guess(H_core: jnp.ndarray, X: jnp.ndarray, n_occ: int) -> jnp.ndarray:
-    """Core-Hamiltonian initial density for RHF.
-
-    Args:
-        H_core: core Hamiltonian (n_basis, n_basis).
-        X:      orthogonalizer such that X^T S X = I.
-        n_occ:  number of doubly-occupied orbitals.
-
-    Returns:
-        (n_basis, n_basis) initial density matrix.
-    """
+    """Core-Hamiltonian initial density for RHF."""
     F_prime = X.T @ H_core @ X
     _, C_prime = jnp.linalg.eigh(F_prime)
     C = X @ C_prime
@@ -46,68 +41,57 @@ def core_guess_uhf(
     n_beta: int,
     ERI: jnp.ndarray,
 ) -> Tuple[jnp.ndarray, jnp.ndarray, jnp.ndarray]:
-    """Core-Hamiltonian initial guess for UHF with symmetry breaking.
+    """Core-Hamiltonian initial guess for UHF with physical symmetry breaking.
 
     FP: Applicative — pure function of H_core, X, and ERI.
 
-    For open-shell systems (n_alpha != n_beta), the beta MOs are
-    computed from a Fock matrix that includes the Coulomb + exchange
-    repulsion from the alpha electrons. This physically motivated
-    approach breaks spatial degeneracies: the beta electrons "see"
-    the alpha distribution, giving them different preferred orbitals.
-
-    For closed-shell systems (n_alpha == n_beta), both spin channels
-    share the same core Hamiltonian MOs.
-
-    Args:
-        H_core:  (n, n) core Hamiltonian.
-        X:       (n, n) orthogonalizer such that X^T S X = I.
-        n_alpha: number of alpha electrons.
-        n_beta:  number of beta electrons.
-        ERI:     (n, n, n, n) two-electron integrals.
-
     Returns:
-        (D_alpha, D_beta, C_alpha): initial per-spin densities and
+        ``(D_alpha, D_beta, C_alpha)``: initial per-spin densities and
         alpha MO coefficient matrix.
     """
-    # Alpha: standard core Hamiltonian diagonalization
     F_prime = X.T @ H_core @ X
     _, C_prime = jnp.linalg.eigh(F_prime)
     C_alpha = X @ C_prime
+    n = int(H_core.shape[0])
 
     if n_alpha != n_beta:
-        # Build alpha density from core guess
         C_occ_a = C_alpha[:, :n_alpha]
         D_alpha_init = C_occ_a @ C_occ_a.T
 
-        # Build a one-electron effective potential for beta that includes
-        # Coulomb + exchange repulsion from alpha electrons. This makes
-        # beta "see" the alpha distribution, naturally breaking most
-        # spatial degeneracies.
+        # Opposite spins feel Coulomb repulsion J_alpha (no alpha-beta exchange).
         J_alpha = jnp.einsum("ls,mnls->mn", D_alpha_init, ERI)
-        K_alpha = jnp.einsum("ls,msln->mn", D_alpha_init, ERI)
-        F_beta_eff = H_core + J_alpha - K_alpha
+        F_beta_eff = H_core + J_alpha
 
-        # Add a deterministic perturbation to break any residual
-        # degeneracies (e.g. pi_g pair in O2 where the alpha density
-        # is symmetric and J/K don't break it). The perturbation is
-        # scaled relative to the spread of the effective Fock eigenvalues
-        # to adapt to different molecules.
-        n = H_core.shape[0]
+        # Small deterministic perturbation breaks residual spatial degeneracies
+        # (such as the pi_g pair in triplet O2 or 2p in atomic O/B).
         F_prime_tmp = X.T @ F_beta_eff @ X
         evals_tmp = jnp.linalg.eigvalsh(F_prime_tmp)
         spread = jnp.max(evals_tmp) - jnp.min(evals_tmp)
-        # Use ~1% of the eigenvalue spread as perturbation magnitude
-        noise_scale = 0.01 * float(spread) + 0.1
+        noise_scale = 0.01 * float(spread) + 0.05
         idx = jnp.arange(n, dtype=jnp.float64)
         noise = noise_scale * jnp.outer(
             jnp.sin(idx * 1.23 + 0.45), jnp.cos(idx * 0.67 + 0.89)
         )
-        F_beta_eff = F_beta_eff + (noise + noise.T) / 2.0
+        F_beta_eff = F_beta_eff + 0.5 * (noise + noise.T)
 
         F_prime_b = X.T @ F_beta_eff @ X
         _, C_prime_b = jnp.linalg.eigh(F_prime_b)
         C_beta = X @ C_prime_b
+    elif 0 < n_alpha < n:
+        # Standard 45-degree HOMO-LUMO mix (Gaussian/ORCA/Psi4 convention)
+        # for closed-shell UHF: puts stretched bonds (e.g. H2 at R=5 Bohr)
+        # cleanly inside the broken-symmetry basin away from the RHF saddle
+        # point, while spin-stable closed-shell molecules relax back to RHF.
+        theta = 0.25 * math.pi
+        c, s = math.cos(theta), math.sin(theta)
+        homo = n_alpha - 1
+        lumo = n_alpha
+        phi_h = C_alpha[:, homo]
+        phi_l = C_alpha[:, lumo]
+        C_alpha = C_alpha.at[:, homo].set(c * phi_h + s * phi_l)
+        C_alpha = C_alpha.at[:, lumo].set(-s * phi_h + c * phi_l)
+        C_beta = C_alpha.at[:, homo].set(c * phi_h - s * phi_l)
+        C_beta = C_beta.at[:, lumo].set(s * phi_h + c * phi_l)
     else:
         C_beta = C_alpha
 

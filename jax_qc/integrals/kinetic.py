@@ -1,27 +1,22 @@
 """Kinetic energy integrals T_{mu nu} = <chi_mu | -1/2 nabla^2 | chi_nu>.
 
-General-l implementation backed by the McMurchie-Davidson primitives
-in :mod:`jax_qc.integrals.obara_saika`. Spherical projection mirrors
-:mod:`jax_qc.integrals.overlap`.
+Pure-JAX batched implementation backed by :mod:`jax_qc.integrals.jax_engine`.
 """
 
 from __future__ import annotations
 
-from typing import List
+from typing import Optional
 
 import jax.numpy as jnp
-import numpy as np
 
 from jax_qc.core.types import BasisSet, Shell
 from jax_qc.integrals.gaussian_product import distance_squared
-from jax_qc.integrals.obara_saika import (
-    contracted_kinetic_block,
-    n_cartesian,
+from jax_qc.integrals.jax_engine import (
+    PairPlan,
+    build_pair_plan,
+    compute_kinetic_from_centers,
 )
-from jax_qc.integrals.overlap import (
-    _shell_block_spherical,
-    shell_offsets,
-)
+from jax_qc.integrals.obara_saika import contracted_kinetic_block
 from jax_qc.integrals.overlap import overlap_primitive_ss
 
 
@@ -39,21 +34,12 @@ def kinetic_shell_pair_ss(shell_a: Shell, shell_b: Shell) -> jnp.ndarray:
     return jnp.asarray(block[0, 0])
 
 
-def compute_kinetic_matrix(basis: BasisSet) -> jnp.ndarray:
-    spherical = bool(basis.spherical)
-    shells = basis.shells
-    n = basis.n_basis
-    T = np.zeros((n, n), dtype=np.float64)
-    offsets = shell_offsets(shells, spherical)
-    for i, sa in enumerate(shells):
-        ia0, ia1 = offsets[i], offsets[i + 1]
-        for j, sb in enumerate(shells):
-            jb0, jb1 = offsets[j], offsets[j + 1]
-            if j < i:
-                T[ia0:ia1, jb0:jb1] = T[jb0:jb1, ia0:ia1].T
-                continue
-            block = contracted_kinetic_block(sa, sb)
-            if spherical:
-                block = _shell_block_spherical(block, sa, sb)
-            T[ia0:ia1, jb0:jb1] = block
-    return jnp.asarray(T)
+def compute_kinetic_matrix(
+    basis: BasisSet,
+    plan: Optional[PairPlan] = None,
+) -> jnp.ndarray:
+    """Build the kinetic energy matrix T (n_basis, n_basis) in batched JAX."""
+    if plan is None:
+        plan = build_pair_plan(basis)
+    shell_centers = jnp.stack([sh.center for sh in basis.shells], axis=0)
+    return compute_kinetic_from_centers(shell_centers, plan)

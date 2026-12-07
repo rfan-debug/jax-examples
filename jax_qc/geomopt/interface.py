@@ -27,6 +27,7 @@ def optimize_geometry(
     scf_conv: float = 1e-10,
     max_step_size: float = 0.3,
     verbose: int = 1,
+    spherical: bool = True,
 ) -> OptResult:
     """Optimize the molecular geometry to minimize the total energy.
 
@@ -42,6 +43,7 @@ def optimize_geometry(
         scf_conv:       SCF convergence threshold per step.
         max_step_size:  maximum allowed step magnitude (Bohr).
         verbose:        0=silent, 1=per-step summary.
+        spherical:      True for spherical harmonics, False for Cartesian.
 
     Returns:
         OptResult with the optimized Molecule, energy, gradient,
@@ -57,4 +59,5 @@ def optimize_geometry(
         scf_conv=scf_conv,
         max_step_size=max_step_size,
         verbose=verbose,
+        spherical=spherical,
     )
