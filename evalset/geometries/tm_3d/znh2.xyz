@@ -1,0 +1,5 @@
+3
+id=znh2 name='Zinc dihydride (Dinfh)' charge=0 spin=0 source=curated_equilibrium
+Zn   0.0000000000  0.0000000000  0.0000000000
+H    0.0000000000  0.0000000000  1.5350000000
+H    0.0000000000  0.0000000000 -1.5350000000

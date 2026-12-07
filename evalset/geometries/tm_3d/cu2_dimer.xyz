@@ -1,0 +1,4 @@
+2
+id=cu2_dimer name='Copper dimer Cu2' charge=0 spin=0 source=curated_equilibrium
+Cu   0.0000000000  0.0000000000  0.0000000000
+Cu   0.0000000000  0.0000000000  2.2200000000

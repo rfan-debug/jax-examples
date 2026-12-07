@@ -1,0 +1,4 @@
+2
+id=fe2_dimer name='Iron dimer Fe2 (septet)' charge=0 spin=6 source=curated_equilibrium
+Fe   0.0000000000  0.0000000000  0.0000000000
+Fe   0.0000000000  0.0000000000  2.0200000000

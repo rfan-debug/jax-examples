@@ -1,0 +1,5 @@
+3
+id=zncl2 name='Zinc dichloride (Dinfh)' charge=0 spin=0 source=curated_equilibrium
+Zn   0.0000000000  0.0000000000  0.0000000000
+Cl   0.0000000000  0.0000000000  2.0720000000
+Cl   0.0000000000  0.0000000000 -2.0720000000

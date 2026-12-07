@@ -1,0 +1,4 @@
+2
+id=no_doublet name='Nitric oxide (doublet)' charge=0 spin=1 source=curated_equilibrium
+N    0.0000000000  0.0000000000  0.0000000000
+O    0.0000000000  0.0000000000  1.1510000000
